@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: mailto:tobes@longtaildragon.com
+    about: Report vulnerabilities privately. See SECURITY.md for the preferred process.
+  - name: Security policy
+    url: https://github.com/LongtailDragon/n8n-openai-token-usage-patcher/blob/main/SECURITY.md
+    about: Read the security reporting policy before submitting a report.

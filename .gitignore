@@ -1,0 +1,9 @@
+# Backup artifacts — contain copies of installed n8n source files.
+n8n-openai-patch-backups/
+backup.*.json
+*.backup.json
+
+# Local test and coverage output
+coverage/
+node_modules/
+.DS_Store
