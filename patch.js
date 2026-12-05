@@ -235,6 +235,15 @@ for (const entry of entries) {
     console.error(`${entry.state}: ${entry.relative}`);
 }
 if (entries.length !== 22) throw new Error(`Unexpected patch file count: ${entries.length}`);
+const installation_state = entries.every(entry => entry.state === 'original')
+    ? 'all-original'
+    : entries.every(entry => entry.state === 'patched')
+        ? 'all-patched'
+        : 'partially-patched';
+if (mode === 'status') {
+    console.log(installation_state);
+    process.exit(0);
+}
 if (mode === 'verify' && entries.some(entry => entry.state !== 'patched')) throw new Error('Patch not fully installed');
 if (mode === 'check' || mode === 'verify') process.exit(0);
 if (mode === 'backup') { fs.writeFileSync(1, JSON.stringify({ format_version: 2, version, entries: entries.map(entry => ({ relative: entry.relative, before: entry.before, after_hash: crypto.createHash('sha256').update(entry.after).digest('hex') })) })); process.exit(0); }

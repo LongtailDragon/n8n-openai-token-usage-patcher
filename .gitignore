@@ -3,6 +3,15 @@ n8n-openai-patch-backups/
 backup.*.json
 *.backup.json
 
+# Local secrets and machine credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
 # Local test and coverage output
 coverage/
 node_modules/

@@ -9,10 +9,21 @@ mkdir -p "$temporary_directory/bin" "$temporary_directory/private-backups"
 cat > "$temporary_directory/bin/docker" <<'DOCKER'
 #!/usr/bin/env bash
 set -euo pipefail
-echo 'Docker must not run when the backup directory is unsafe' >&2
-exit 99
+
+case " $* " in
+  *" node - status "*)
+    printf '%s\n' status >> "$DOCKER_LOG"
+    printf '%s\n' all-original
+    ;;
+  *)
+    printf '%s\n' unexpected >> "$DOCKER_LOG"
+    echo 'Docker must not run an operation other than status when the backup directory is unsafe' >&2
+    exit 99
+    ;;
+esac
 DOCKER
 chmod +x "$temporary_directory/bin/docker"
+export DOCKER_LOG="$temporary_directory/docker.log"
 ln -s "$temporary_directory/private-backups" "$temporary_directory/backup-link"
 
 if [[ ! -L "$temporary_directory/backup-link" ]]; then
@@ -33,3 +44,5 @@ if [[ $status -eq 0 ]]; then
 fi
 
 grep -F 'Backup directory must be a real directory, not a symlink' "$temporary_directory/output.log" > /dev/null
+[[ -z $(ls -A "$temporary_directory/private-backups") ]]
+[[ $(<"$DOCKER_LOG") == 'status' ]]

@@ -1,0 +1,20 @@
+n8n OpenAI Responses and Embeddings usage patch
+Copyright (c) 2026 LongtailDragon
+
+LICENSE SCOPE
+
+The MIT License in LICENSE applies only to original project contributions and documentation authored for this repository. It does not grant rights in third-party material, including literal upstream-facing source anchors, contextual source fragments, or package-derived material identified in THIRD_PARTY_NOTICES.md.
+
+Third-party material remains subject to its applicable upstream license. The applicable license texts and provenance are provided in LICENSES/, THIRD_PARTY_NOTICES.md, and UPSTREAM_MODIFICATIONS.md.
+
+UPSTREAM MODIFICATION NOTICE
+
+This project is a standalone patcher that modifies selected files in an existing user-supplied n8n installation. It does not distribute complete n8n, LangChain, or OpenAI package source files. Generated backups contain complete upstream source files and must not be committed, publicly distributed, or treated as part of this repository.
+
+INDEPENDENCE AND TRADEMARKS
+
+This project is independent and is not affiliated with, endorsed by, sponsored by, or supported by n8n, LangChain, or OpenAI. n8n, LangChain, and OpenAI are trademarks or registered trademarks of their respective owners. Use of those names is descriptive only and does not grant trademark rights.
+
+UNRESOLVED LICENSE QUESTIONS
+
+These notices do not determine whether the included upstream-facing fragments are copyrightable, de minimis, or subject to a particular upstream license in every jurisdiction. They do not establish legal compliance or resolve applicability of the n8n Sustainable Use License. See THIRD_PARTY_NOTICES.md for the identified questions.

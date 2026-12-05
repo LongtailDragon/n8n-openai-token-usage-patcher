@@ -35,6 +35,26 @@ fi
 case "$mode" in
   check|verify) docker exec -i "$container_name" node - "$mode" < "$script_directory/patch.js" ;;
   apply)
+    patch_status=$(docker exec -i "$container_name" node - status < "$script_directory/patch.js")
+    case "$patch_status" in
+      all-patched)
+        if docker exec -i "$container_name" node - verify < "$script_directory/patch.js"; then
+          echo 'Patch is already installed; patch-anchor and syntax verification succeeded. No restart required.'
+          exit 0
+        fi
+        echo 'Patch is reported as installed, but patch-anchor and syntax verification failed. No files were modified and no backup was created.' >&2
+        exit 1
+        ;;
+      all-original) ;;
+      partially-patched)
+        echo 'Installation is partially patched; refusing to create a backup or modify files. Restore a consistent installation or use a trusted existing backup before retrying.' >&2
+        exit 1
+        ;;
+      *)
+        echo "Unexpected patch status: $patch_status. No files were modified and no backup was created." >&2
+        exit 1
+        ;;
+    esac
     backup_directory=${N8N_PATCH_BACKUP_DIR:-"$HOME/n8n-openai-patch-backups"}
     mkdir -p -m 700 -- "$backup_directory"
     if [[ ! -d "$backup_directory" || -L "$backup_directory" ]]; then

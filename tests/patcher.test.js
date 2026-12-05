@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -134,6 +135,73 @@ function run(script, mode, packageRoot, input) {
     });
 }
 
+function runRollbackWithFaults(packageRoot, input, faultConfig) {
+    const preload = path.join(path.dirname(packageRoot), 'rollback-faults.js');
+    fs.writeFileSync(preload, `'use strict';
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const config = JSON.parse(process.env.N8N_ROLLBACK_FAULTS);
+const hash = source => crypto.createHash('sha256').update(source).digest('hex');
+const originalWrite = fs.writeFileSync;
+const originalRead = fs.readFileSync;
+const recoveryWrites = new Set();
+fs.writeFileSync = (filename, data, ...arguments_) => {
+    const resolved = path.resolve(String(filename));
+    const source = typeof data === 'string' ? data : data.toString();
+    const sourceHash = hash(source);
+    if (config.rollbackFailures[resolved] && config.originalHashes[resolved] === sourceHash) {
+        if (config.rollbackFailures[resolved] === 'partial-throw') originalWrite(filename, source.slice(0, Math.max(1, Math.floor(source.length / 2))), ...arguments_);
+        throw new Error('Injected rollback write failure: ' + resolved);
+    }
+    if (config.recoveryWriteFailures.includes(resolved) && config.currentHashes[resolved] === sourceHash) {
+        throw new Error('Injected recovery write failure: ' + resolved);
+    }
+    const result = originalWrite(filename, data, ...arguments_);
+    if (config.currentHashes[resolved] === sourceHash) recoveryWrites.add(resolved);
+    return result;
+};
+fs.readFileSync = (filename, ...arguments_) => {
+    const resolved = path.resolve(String(filename));
+    if (recoveryWrites.has(resolved) && config.corruptRecoveryReads.includes(resolved)) {
+        recoveryWrites.delete(resolved);
+        return 'corrupted recovery read-back';
+    }
+    return originalRead(filename, ...arguments_);
+};
+`);
+    return spawnSync(process.execPath, ['--require', preload, rollbackScript, '', '--test-root'], {
+        encoding: 'utf8',
+        env: {
+            ...process.env,
+            N8N_PATCH_ROOT: packageRoot,
+            N8N_ROLLBACK_FAULTS: JSON.stringify(faultConfig)
+        },
+        input
+    });
+}
+
+function rollbackFaultConfig(packageRoot, manifest, options = {}) {
+    const originalHashes = {};
+    const currentHashes = {};
+    const currentSources = new Map();
+    for (const entry of manifest.entries) {
+        const filename = path.resolve(path.join(packageRoot, entry.relative));
+        const currentSource = fs.readFileSync(filename, 'utf8');
+        originalHashes[filename] = crypto.createHash('sha256').update(entry.before).digest('hex');
+        currentHashes[filename] = crypto.createHash('sha256').update(currentSource).digest('hex');
+        currentSources.set(entry.relative, currentSource);
+    }
+    return {
+        originalHashes,
+        currentHashes,
+        currentSources,
+        rollbackFailures: options.rollbackFailures ?? {},
+        recoveryWriteFailures: options.recoveryWriteFailures ?? [],
+        corruptRecoveryReads: options.corruptRecoveryReads ?? []
+    };
+}
+
 test('patch and rollback restore a supported n8n package tree', () => {
     const fixture = createFixture();
     try {
@@ -161,6 +229,31 @@ test('patch and rollback restore a supported n8n package tree', () => {
     }
 });
 
+test('status classifies all-original, all-patched, and partially patched trees', () => {
+    const fixture = createFixture();
+    try {
+        const original = run(patchScript, 'status', fixture.packageRoot);
+        assert.equal(original.status, 0, original.stderr);
+        assert.equal(original.stdout, 'all-original\n');
+
+        const backup = run(patchScript, 'backup', fixture.packageRoot);
+        assert.equal(backup.status, 0, backup.stderr);
+        assert.equal(run(patchScript, 'apply', fixture.packageRoot, backup.stdout).status, 0);
+
+        const patched = run(patchScript, 'status', fixture.packageRoot);
+        assert.equal(patched.status, 0, patched.stderr);
+        assert.equal(patched.stdout, 'all-patched\n');
+
+        const changedEntry = JSON.parse(backup.stdout).entries[0];
+        fs.writeFileSync(path.join(fixture.packageRoot, changedEntry.relative), changedEntry.before);
+        const partial = run(patchScript, 'status', fixture.packageRoot);
+        assert.equal(partial.status, 0, partial.stderr);
+        assert.equal(partial.stdout, 'partially-patched\n');
+    } finally {
+        fs.rmSync(fixture.temporaryDirectory, { recursive: true, force: true });
+    }
+});
+
 test('rollback rejects a backup that does not match the patched files', () => {
     const fixture = createFixture();
     try {
@@ -181,6 +274,162 @@ test('rollback rejects a backup that does not match the patched files', () => {
 
         assert.notEqual(rollback.status, 0);
         assert.match(rollback.stderr, /Source changed since patching/);
+    } finally {
+        fs.rmSync(fixture.temporaryDirectory, { recursive: true, force: true });
+    }
+});
+
+test('rollback verifies successful compensating recovery after a rollback write failure', () => {
+    const fixture = createFixture();
+    try {
+        const backup = run(patchScript, 'backup', fixture.packageRoot);
+        assert.equal(backup.status, 0, backup.stderr);
+        assert.equal(run(patchScript, 'apply', fixture.packageRoot, backup.stdout).status, 0);
+
+        const manifest = JSON.parse(backup.stdout);
+        const failedFilename = path.resolve(path.join(fixture.packageRoot, manifest.entries[2].relative));
+        const faults = rollbackFaultConfig(fixture.packageRoot, manifest, {
+            rollbackFailures: { [failedFilename]: 'throw' }
+        });
+        const rollback = runRollbackWithFaults(fixture.packageRoot, backup.stdout, faults);
+
+        assert.notEqual(rollback.status, 0);
+        assert.match(rollback.stderr, /Injected rollback write failure/);
+        assert.match(rollback.stderr, /Rollback failed; all affected files were successfully recovered and verified\./);
+        for (const [relative, source] of faults.currentSources) {
+            assert.equal(fs.readFileSync(path.join(fixture.packageRoot, relative), 'utf8'), source);
+        }
+    } finally {
+        fs.rmSync(fixture.temporaryDirectory, { recursive: true, force: true });
+    }
+});
+
+test('rollback recovers a target after its rollback write partially modifies it', () => {
+    const fixture = createFixture();
+    try {
+        const backup = run(patchScript, 'backup', fixture.packageRoot);
+        assert.equal(backup.status, 0, backup.stderr);
+        assert.equal(run(patchScript, 'apply', fixture.packageRoot, backup.stdout).status, 0);
+
+        const manifest = JSON.parse(backup.stdout);
+        const failedFilename = path.resolve(path.join(fixture.packageRoot, manifest.entries[2].relative));
+        const faults = rollbackFaultConfig(fixture.packageRoot, manifest, {
+            rollbackFailures: { [failedFilename]: 'partial-throw' }
+        });
+        const rollback = runRollbackWithFaults(fixture.packageRoot, backup.stdout, faults);
+
+        assert.notEqual(rollback.status, 0);
+        assert.match(rollback.stderr, /Rollback failed; all affected files were successfully recovered and verified\./);
+        for (const [relative, source] of faults.currentSources) {
+            assert.equal(fs.readFileSync(path.join(fixture.packageRoot, relative), 'utf8'), source);
+        }
+    } finally {
+        fs.rmSync(fixture.temporaryDirectory, { recursive: true, force: true });
+    }
+});
+
+test('rollback continues recovery after a compensating recovery write failure', () => {
+    const fixture = createFixture();
+    try {
+        const backup = run(patchScript, 'backup', fixture.packageRoot);
+        assert.equal(backup.status, 0, backup.stderr);
+        assert.equal(run(patchScript, 'apply', fixture.packageRoot, backup.stdout).status, 0);
+
+        const manifest = JSON.parse(backup.stdout);
+        const failedFilename = path.resolve(path.join(fixture.packageRoot, manifest.entries[2].relative));
+        const unrecoveredFilename = path.resolve(path.join(fixture.packageRoot, manifest.entries[0].relative));
+        const faults = rollbackFaultConfig(fixture.packageRoot, manifest, {
+            rollbackFailures: { [failedFilename]: 'partial-throw' },
+            recoveryWriteFailures: [unrecoveredFilename]
+        });
+        const rollback = runRollbackWithFaults(fixture.packageRoot, backup.stdout, faults);
+
+        assert.notEqual(rollback.status, 0);
+        assert.match(rollback.stderr, new RegExp(`Compensating recovery failed: ${manifest.entries[0].relative.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: Injected recovery write failure`));
+        assert.match(rollback.stderr, /Rollback failed; one or more affected files could not be recovered or verified\./);
+        for (const entry of manifest.entries.slice(1, 3)) {
+            assert.equal(fs.readFileSync(path.join(fixture.packageRoot, entry.relative), 'utf8'), faults.currentSources.get(entry.relative));
+        }
+    } finally {
+        fs.rmSync(fixture.temporaryDirectory, { recursive: true, force: true });
+    }
+});
+
+test('rollback reports a compensating recovery read-back verification failure', () => {
+    const fixture = createFixture();
+    try {
+        const backup = run(patchScript, 'backup', fixture.packageRoot);
+        assert.equal(backup.status, 0, backup.stderr);
+        assert.equal(run(patchScript, 'apply', fixture.packageRoot, backup.stdout).status, 0);
+
+        const manifest = JSON.parse(backup.stdout);
+        const failedFilename = path.resolve(path.join(fixture.packageRoot, manifest.entries[2].relative));
+        const verificationFailureFilename = path.resolve(path.join(fixture.packageRoot, manifest.entries[0].relative));
+        const faults = rollbackFaultConfig(fixture.packageRoot, manifest, {
+            rollbackFailures: { [failedFilename]: 'partial-throw' },
+            corruptRecoveryReads: [verificationFailureFilename]
+        });
+        const rollback = runRollbackWithFaults(fixture.packageRoot, backup.stdout, faults);
+
+        assert.notEqual(rollback.status, 0);
+        assert.match(rollback.stderr, new RegExp(`Compensating recovery failed: ${manifest.entries[0].relative.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: Recovery verification failed`));
+        assert.match(rollback.stderr, /Rollback failed; one or more affected files could not be recovered or verified\./);
+        for (const entry of manifest.entries.slice(1, 3)) {
+            assert.equal(fs.readFileSync(path.join(fixture.packageRoot, entry.relative), 'utf8'), faults.currentSources.get(entry.relative));
+        }
+    } finally {
+        fs.rmSync(fixture.temporaryDirectory, { recursive: true, force: true });
+    }
+});
+
+test('rollback rejects an unsupported installed version without modifying patched sources', () => {
+    const fixture = createFixture();
+    try {
+        const backup = run(patchScript, 'backup', fixture.packageRoot);
+        assert.equal(backup.status, 0, backup.stderr);
+        assert.equal(run(patchScript, 'apply', fixture.packageRoot, backup.stdout).status, 0);
+
+        const manifest = JSON.parse(backup.stdout);
+        const packageJson = path.join(fixture.packageRoot, '..', '..', 'package.json');
+        fs.writeFileSync(packageJson, JSON.stringify({ version: '3.5.0' }));
+        manifest.version = '3.5.0';
+        const patchedSources = new Map(manifest.entries.map(entry => [
+            entry.relative,
+            fs.readFileSync(path.join(fixture.packageRoot, entry.relative), 'utf8')
+        ]));
+
+        const rollback = run(rollbackScript, '', fixture.packageRoot, JSON.stringify(manifest));
+        assert.notEqual(rollback.status, 0);
+        assert.match(rollback.stderr, /Unsupported n8n version: 3\.5\.0/);
+        for (const [relative, source] of patchedSources) {
+            assert.equal(fs.readFileSync(path.join(fixture.packageRoot, relative), 'utf8'), source);
+        }
+    } finally {
+        fs.rmSync(fixture.temporaryDirectory, { recursive: true, force: true });
+    }
+});
+
+test('rollback rejects an unreadable installed version without modifying patched sources', () => {
+    const fixture = createFixture();
+    try {
+        const backup = run(patchScript, 'backup', fixture.packageRoot);
+        assert.equal(backup.status, 0, backup.stderr);
+        assert.equal(run(patchScript, 'apply', fixture.packageRoot, backup.stdout).status, 0);
+
+        const manifest = JSON.parse(backup.stdout);
+        const packageJson = path.join(fixture.packageRoot, '..', '..', 'package.json');
+        const patchedSources = new Map(manifest.entries.map(entry => [
+            entry.relative,
+            fs.readFileSync(path.join(fixture.packageRoot, entry.relative), 'utf8')
+        ]));
+        fs.rmSync(packageJson);
+
+        const rollback = run(rollbackScript, '', fixture.packageRoot, backup.stdout);
+        assert.notEqual(rollback.status, 0);
+        assert.match(rollback.stderr, /Unable to determine installed n8n version/);
+        for (const [relative, source] of patchedSources) {
+            assert.equal(fs.readFileSync(path.join(fixture.packageRoot, relative), 'utf8'), source);
+        }
     } finally {
         fs.rmSync(fixture.temporaryDirectory, { recursive: true, force: true });
     }

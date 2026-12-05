@@ -8,12 +8,21 @@ const package_root = process.argv.includes('--test-root') && process.env.N8N_PAT
     ? process.env.N8N_PATCH_ROOT
     : '/usr/local/lib/node_modules/n8n/node_modules/.pnpm';
 
-const installed_version = JSON.parse(
-    fs.readFileSync(
-        path.join(package_root, '../../package.json'),
-        'utf8'
-    )
-).version;
+let installed_version;
+try {
+    installed_version = JSON.parse(
+        fs.readFileSync(
+            path.join(package_root, '../../package.json'),
+            'utf8'
+        )
+    ).version;
+} catch {
+    throw new Error('Unable to determine installed n8n version');
+}
+
+if (installed_version !== '3.4.1') {
+    throw new Error(`Unsupported n8n version: ${installed_version}`);
+}
 
 const backup = JSON.parse(fs.readFileSync(0, 'utf8'));
 
@@ -90,7 +99,8 @@ for (const entry of backup.entries) {
         filename,
         relative: entry.relative,
         original_source: entry.before,
-        current_source
+        current_source,
+        current_hash
     });
 }
 
@@ -121,11 +131,29 @@ try {
         console.log(`Restored: ${entry.relative}`);
     }
 } catch (error) {
+    const recovery_failures = [];
     for (const entry of restored_entries) {
-        fs.writeFileSync(
-            entry.filename,
-            entry.current_source
-        );
+        try {
+            fs.writeFileSync(
+                entry.filename,
+                entry.current_source
+            );
+            const recovered_hash = crypto.createHash('sha256')
+                .update(fs.readFileSync(entry.filename, 'utf8'))
+                .digest('hex');
+            if (recovered_hash !== entry.current_hash) {
+                throw new Error('Recovery verification failed');
+            }
+        } catch (recovery_error) {
+            recovery_failures.push({ entry, recovery_error });
+            console.error(`Compensating recovery failed: ${entry.relative}: ${recovery_error.message}`);
+        }
+    }
+
+    if (recovery_failures.length === 0) {
+        console.error('Rollback failed; all affected files were successfully recovered and verified.');
+    } else {
+        console.error('Rollback failed; one or more affected files could not be recovered or verified.');
     }
 
     throw error;

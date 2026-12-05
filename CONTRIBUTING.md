@@ -27,6 +27,10 @@ Thanks for improving and extending this n8n usage-metadata patcher. Contribution
 4. For changes to patch anchors, package layout assumptions, backup/rollback behavior, or orchestration, validate `check`, `apply`, `verify`, rollback, and post-rollback verification on a disposable installation representing every newly claimed environment. Use the appropriate host and install method—for example, a Windows host with an npm install or a Docker host with a Compose deployment.
 5. Describe the exact n8n version/image, installation method, host OS, test commands, and results in the pull request. State whether the change preserves the existing baseline or adds a new compatibility target.
 
+## Release validation on Linux or WSL
+
+Before a public release, run the commands in [VALIDATION.md](VALIDATION.md) from Linux or WSL. The two symbolic-link security tests must run and pass; a Git Bash run that prints either symbolic-link skip message is not sufficient release evidence. The automated suite uses synthetic fixtures, mocked Docker paths, and simulated filesystem faults. It complements, but does not replace, real Docker runtime validation against the documented n8n `3.4.1` target.
+
 ## Compatibility-expansion pull requests
 
 For a contribution that adds a new n8n version, operating system, or installation method:
